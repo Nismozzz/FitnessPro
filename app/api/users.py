@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth.security import get_current_user_id
 from app.database.models import User
 from app.database.session import SessionLocal
+from app.memory.service import MemoryOpError
 from app.users.profile import ProfileData, get_profile, update_profile
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -22,11 +23,14 @@ async def me(user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
 
 @router.get("/me/profile")
 async def read_profile(user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
-    return await get_profile(user_id)
+    return await get_profile(user_id, with_locations=True)
 
 
 @router.put("/me/profile")
 async def write_profile(
     body: ProfileData, user_id: str = Depends(get_current_user_id)
 ) -> dict[str, Any]:
-    return await update_profile(user_id, body)
+    try:
+        return await update_profile(user_id, body)
+    except MemoryOpError as exc:
+        raise HTTPException(400, str(exc)) from exc

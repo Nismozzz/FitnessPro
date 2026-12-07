@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.auth.security import get_current_user_id
+from app.memory.facts import FactInput
 from app.memory.service import (
     ACTIVE,
     MemoryKind,
     MemoryNotFound,
     MemoryOpError,
+    MemoryReviewChanged,
     MemoryScope,
     memory_service,
     memory_to_dict,
@@ -25,15 +27,23 @@ class MemoryCreate(BaseModel):
     kind: MemoryKind
     content: str = Field(min_length=2, max_length=200)
     scope: MemoryScope = "long_term"
+    fact: FactInput | None = None
 
 
 class MemoryUpdate(BaseModel):
     content: str = Field(min_length=2, max_length=200)
+    fact: FactInput | None = None
+
+
+class MemoryConfirm(BaseModel):
+    review_token: str | None = Field(None, max_length=64)
 
 
 def _raise(exc: MemoryOpError) -> None:
     if isinstance(exc, MemoryNotFound):
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+    if isinstance(exc, MemoryReviewChanged):
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
     raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
 
@@ -42,14 +52,15 @@ async def list_memories(
     status_: list[StatusName] | None = Query(None, alias="status"),
     user_id: str = Depends(get_current_user_id),
 ) -> list[dict[str, Any]]:
-    return [memory_to_dict(m) for m in await memory_service.list(user_id, status_)]
+    return await memory_service.list_for_review(user_id, status_)
 
 
 @router.post("", status_code=201)
 async def create_memory(body: MemoryCreate, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
     try:
         memory, _ = await memory_service.add(
-            user_id, kind=body.kind, content=body.content, scope=body.scope, status=ACTIVE, source="manual"
+            user_id, kind=body.kind, content=body.content, scope=body.scope, status=ACTIVE,
+            source="manual", fact=body.fact,
         )
     except MemoryOpError as exc:
         _raise(exc)
@@ -57,9 +68,13 @@ async def create_memory(body: MemoryCreate, user_id: str = Depends(get_current_u
 
 
 @router.post("/{memory_id}/confirm")
-async def confirm_memory(memory_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+async def confirm_memory(
+    memory_id: str, body: MemoryConfirm | None = None, user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
     try:
-        return memory_to_dict(await memory_service.confirm(user_id, memory_id))
+        return memory_to_dict(await memory_service.confirm(
+            user_id, memory_id, review_token=body.review_token if body else None,
+        ))
     except MemoryOpError as exc:
         _raise(exc)
         raise
@@ -79,7 +94,7 @@ async def edit_memory(
     memory_id: str, body: MemoryUpdate, user_id: str = Depends(get_current_user_id)
 ) -> dict[str, Any]:
     try:
-        return memory_to_dict(await memory_service.update_content(user_id, memory_id, body.content))
+        return memory_to_dict(await memory_service.update_content(user_id, memory_id, body.content, body.fact))
     except MemoryOpError as exc:
         _raise(exc)
         raise

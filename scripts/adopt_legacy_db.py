@@ -28,15 +28,19 @@ def adopt(connection):
         if name not in columns:
             operations.add_column('user_profiles', Column(name, type_, nullable=True))
     # Legacy databases are stamped at 0001. Ignore objects added by later revisions.
+    added_columns = {
+        'user_profiles': dietary_columns,
+        'memories': {'fact', 'conflict_key', 'replaces_ids', 'edit_of_id'},
+    }
 
     def include_object(obj, name, type_, reflected, compare_to):
         if type_ == 'table' and name == 'agent_turns':
             return False
-        return not (
-            type_ == 'column' and obj.table.name == 'user_profiles'
-            and name in dietary_columns
-            and not reflected and compare_to is None
-        )
+        if reflected or compare_to is not None:
+            return True
+        if type_ == 'column' and name in added_columns.get(obj.table.name, ()):
+            return False
+        return not (type_ == 'index' and name == 'ix_memories_conflict_lookup')
 
     differences = compare_metadata(
         MigrationContext.configure(connection, opts={'include_object': include_object}),

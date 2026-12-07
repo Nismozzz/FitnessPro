@@ -73,7 +73,8 @@ async def test_memory_lifecycle_and_ownership(db):
     with pytest.raises(MemoryNotFound):
         await memory_service.confirm(bob, new.id)
 
-    await memory_service.confirm(alice, new.id)
+    candidate, = await memory_service.list_for_review(alice, [CANDIDATE])
+    await memory_service.confirm(alice, new.id, review_token=candidate["review_token"])
     statuses = {m.id: m.status for m in await memory_service.list(alice)}
     assert statuses[new.id] == ACTIVE and statuses[old.id] == ARCHIVED
 

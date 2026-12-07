@@ -69,6 +69,24 @@ test('gym preset avoids a long equipment form and retains exclusion categories',
   assert.ok(document.querySelector('[name=equipment][value=dumbbell]'));
 });
 
+test('equipment fields load the selected location without carrying over other locations', async () => {
+  await render(h('form', { key: 'equipment-by-location' }, h(TrainingLocationFields, { profile: {
+    training_location: 'home',
+    equipment_by_location: {
+      home: { equipment: ['bands'], excluded_equipment: ['dumbbell'] },
+      gym: { equipment: ['dumbbell'], excluded_equipment: ['cable'] },
+    },
+  } })));
+  const selected = name => new window.FormData(document.querySelector('form')).getAll(name);
+  assert.deepEqual(selected('equipment'), ['bands']);
+  assert.deepEqual(selected('excluded_equipment'), ['dumbbell']);
+  await value(document.querySelector('[name=training_location]'), 'gym');
+  assert.deepEqual(selected('excluded_equipment'), ['cable']);
+  await value(document.querySelector('[name=training_location]'), 'home');
+  assert.deepEqual(selected('equipment'), ['bands']);
+  assert.deepEqual(selected('excluded_equipment'), ['dumbbell']);
+});
+
 test('weekly plan requires explicit activation and exposes replacement flow', async () => {
   mockFetch(); let asked = '';
   await render(h(TrainingWorkspace, { ...props, page: 'plans', ask: text => { asked = text; } }));

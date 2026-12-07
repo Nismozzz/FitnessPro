@@ -49,6 +49,9 @@ class DayDraft(StrictModel):
 class PlanDraft(StrictModel):
     name: str = Field(min_length=1, max_length=100)
     goal: GoalName
+    training_location: Literal["gym", "home", "bodyweight", "custom", "travel"] | None = Field(
+        None, description="仅在用户明确指定这份计划的训练场景时填写，默认使用画像中的常用场景。",
+    )
     split_type: Literal["full_body", "upper_lower", "ppl", "custom"] = "full_body"
     week_start: date = Field(description="计划周的周一，YYYY-MM-DD")
     target_muscles: list[MuscleName] = Field(default_factory=list, max_length=17)

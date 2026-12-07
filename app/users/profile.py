@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.database.models import UserProfile
 from app.database.session import SessionLocal
-from app.database.mutation import mutation_session
+from app.database.mutation import lock_user, mutation_session
+from app.memory.facts import TEMPORARY_TEXT, normalize as normalize_fact, one_off_meal, parse_fact, profile_equipment_fact
+from app.memory.service import MemoryOpError, active_issues, current_memories, memory_service
 from app.rag.schema import EQUIPMENT, LEVELS, EquipmentName, LevelName, enum_desc, label, normalize
 from app.utils.time import utcnow
 
@@ -100,25 +102,107 @@ class ProfileData(BaseModel):
 PROFILE_FIELDS = list(ProfileData.model_fields)
 
 
-async def get_profile(user_id: str) -> dict[str, Any]:
+async def get_profile(
+    user_id: str, *, include_temporary: bool = False, location: str | None = None, with_locations: bool = False,
+) -> dict[str, Any]:
     async with SessionLocal() as db:
         row = await db.get(UserProfile, user_id)
-    if row is None:
-        return {f: None for f in PROFILE_FIELDS}
-    return {f: getattr(row, f) for f in PROFILE_FIELDS}
+        return await _project_profile(
+            db, user_id, row, include_temporary=include_temporary, location=location, with_locations=with_locations,
+        )
+
+
+def _equipment_at(place, rows, issues, *, known=False) -> dict[str, list[str] | None]:
+    available, excluded = set(), set()
+    for memory in rows:
+        fact = memory.fact
+        if memory.kind != "equipment" or not fact or fact["location"] != place:
+            continue
+        item = fact["equipment"]
+        if item not in EQUIPMENT or item in available or item in excluded:
+            continue
+        known = True
+        if fact["state"] == "unavailable" or memory.id in issues:
+            excluded.add(item)
+        else:
+            available.add(item)
+    return {
+        "equipment": sorted(available) if known else None,
+        "excluded_equipment": sorted(excluded) if known else None,
+    }
+
+
+async def _project_profile(db, user_id, row, *, include_temporary=False, location=None, with_locations=False):
+    profile = {f: getattr(row, f) if row else None for f in PROFILE_FIELDS}
+    default_place = profile["training_location"] or "unspecified"
+    place = location or default_place
+    if location:
+        profile["training_location"] = location
+    active = await memory_service.active_profile_memories(db, user_id, utcnow())
+    rows = [m for m in active if include_temporary or m.scope == "long_term"]
+    issues = active_issues(rows)
+    ordered = sorted(rows, key=lambda m: (m.scope == "temporary", m.updated_at), reverse=True)
+    equipment_known = profile["equipment"] is not None or profile["excluded_equipment"] is not None
+    profile.update(_equipment_at(place, ordered, issues, known=equipment_known and place == default_place))
+    if with_locations:
+        profile["equipment_by_location"] = {
+            location: _equipment_at(location, ordered, issues, known=equipment_known and location == default_place)
+            for location in ("home", "gym", "custom", "bodyweight", "unspecified")
+        }
+    habits = [
+        f"{m.content}（{m.expires_at:%m-%d} 前有效）" if m.expires_at else m.content
+        for m in current_memories(ordered, issues) if m.kind == "dietary_habit"
+    ]
+    if habits or profile["dietary_habits"] is not None:
+        profile["dietary_habits"] = habits
+    return profile
 
 
 async def update_profile(user_id: str, data: ProfileData) -> dict[str, Any]:
     changes = data.model_dump(exclude_none=True)
     async with mutation_session() as db:
+        await lock_user(db, user_id)
         row = await db.get(UserProfile, user_id)
         if row is None:
             row = UserProfile(user_id=user_id)
             db.add(row)
+        now = utcnow()
+        place = changes.get("training_location", row.training_location) or "unspecified"
+        pending = False
+        if "equipment" in changes or "excluded_equipment" in changes:
+            prior = await _project_profile(db, user_id, row, location=place)
+            available = changes.get("equipment", prior["equipment"]) or []
+            excluded = changes.get("excluded_equipment", prior["excluded_equipment"]) or []
+            if "equipment" in changes and "excluded_equipment" not in changes:
+                excluded = [item for item in excluded if item not in available]
+            entries = [profile_equipment_fact(place, item, item not in excluded)
+                       for item in dict.fromkeys([*available, *excluded])]
+            pending = await memory_service.replace_profile_facts(
+                db, user_id, "equipment", entries, now, location=place,
+            )
+            if pending:
+                changes.pop("equipment", None)
+                changes.pop("excluded_equipment", None)
+        if "dietary_habits" in changes:
+            entries = []
+            for content in changes["dietary_habits"]:
+                if one_off_meal(content) or TEMPORARY_TEXT.search(normalize_fact(content)):
+                    raise MemoryOpError("饮食习惯只保存长期重复的安排。")
+                entries.append((content, parse_fact("dietary_habit", content)))
+            deferred = await memory_service.replace_profile_facts(
+                db, user_id, "dietary_habit", entries, now,
+            )
+            if deferred:
+                changes.pop("dietary_habits")
+            pending |= deferred
         for key, value in changes.items():
             setattr(row, key, value)
-        row.updated_at = utcnow()
-    return {field: getattr(row, field) for field in PROFILE_FIELDS}
+        row.updated_at = now
+        await db.flush()
+        profile = await _project_profile(db, user_id, row)
+        if pending:
+            profile["pending_memory_review"] = True
+        return profile
 
 
 def render_profile(profile: dict[str, Any]) -> str:

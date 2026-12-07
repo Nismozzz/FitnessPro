@@ -111,7 +111,6 @@ async def test_dietary_profile_and_confirmed_memory_reach_nutrition_context(db, 
         assert second.status_code == 200
         await drain()
         system = coach.seen[-1][0]["content"]
-        assert "饮食习惯：周末在家备餐" in system
+        assert "饮食习惯：工作日午餐常点外卖；周末在家备餐" in system
         assert "饮食限制：花生过敏" in system
-        assert "饮食习惯：工作日午餐常点外卖" in system
         assert "不喜欢香菜" not in system

@@ -7,9 +7,9 @@ from typing import Any
 
 from sqlalchemy import delete, func, select, update
 
-from app.database.models import Exercise, PlanDay, PlanExercise, User, WorkoutLog, WorkoutPlan, WorkoutSet, new_id
+from app.database.models import Exercise, PlanDay, PlanExercise, WorkoutLog, WorkoutPlan, WorkoutSet, new_id
 from app.database.session import SessionLocal
-from app.database.mutation import mutation_session
+from app.database.mutation import lock_user, mutation_session
 from app.memory.service import memory_service
 from app.training.schema import LogCreate, PlanDraft, Replacement
 from app.training.validator import validate_plan
@@ -39,15 +39,17 @@ async def catalog(ids: set[str]) -> dict[str, dict]:
     return {row.id: snapshot(row) for row in rows}
 
 
-async def profile_for_plan(user_id: str) -> dict:
-    profile = await get_profile(user_id)
+async def profile_for_plan(user_id: str, location: str | None = None) -> dict:
+    profile = await get_profile(user_id, include_temporary=True, location=location)
     active, _ = await memory_service.for_prompt(user_id)
-    profile["injuries"] = list(profile.get("injuries") or []) + [m.content for m in active if m.kind == "injury"]
+    profile["injuries"] = list(profile.get("injuries") or []) + [
+        m.content for m in active if m.kind == "injury" and (m.fact or {}).get("state") != "recovered"
+    ]
     return profile
 
 
 async def validation_inputs(user_id: str, plan: PlanDraft):
-    profile = await profile_for_plan(user_id)
+    profile = await profile_for_plan(user_id, plan.training_location)
     docs = await catalog({e.exercise_id for d in plan.days for e in d.exercises})
     return profile, docs
 
@@ -59,14 +61,11 @@ async def check_plan(user_id: str, plan: PlanDraft) -> dict:
 
 def canonical(plan: PlanDraft) -> dict:
     data = plan.model_dump(mode="json")
+    if plan.training_location is None:
+        data.pop("training_location")
     data["days"].sort(key=lambda d: d["weekday"])
     data["target_muscles"] = sorted(set(data["target_muscles"]))
     return data
-
-
-async def lock_user(db, user_id: str):
-    # Serialize this user's writes on SQLite and PostgreSQL, including activation races.
-    await db.execute(update(User).where(User.id == user_id).values(username=User.username))
 
 
 async def owned_plan(db, user_id: str, plan_id: str) -> WorkoutPlan:

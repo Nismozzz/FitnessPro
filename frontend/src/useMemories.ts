@@ -14,7 +14,7 @@ export function useMemories(token: string | null, completedTurns: number) {
     const version = ++generation.current;
     setRefreshing(true);
     try {
-      const rows = await request<Memory[]>('/memories?status=active&status=candidate');
+      const rows = await request<Memory[]>('/memories?status=active&status=candidate&status=archived');
       if (version === generation.current && currentToken.current === token) { setMemories(rows); setMemoryError(''); }
     } catch (e) {
       if (version === generation.current && currentToken.current === token) setMemoryError(e instanceof Error ? e.message : '记忆刷新失败，请重试');

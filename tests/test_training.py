@@ -12,7 +12,7 @@ from app.agent.loop import AgentLoop
 from app.agent.tools.base import ToolContext, ToolExecutor
 from app.agent.tools.plan_tools import DraftWeeklyPlanTool, SavePlanTool
 from app.auth.security import create_access_token
-from app.config import AgentSettings
+from app.config import AgentSettings, settings
 from app.database.models import Exercise, WorkoutPlan, new_id
 from app.database.session import SessionLocal
 from app.main import app
@@ -237,9 +237,51 @@ async def test_log_validation_and_timed_or_bodyweight_no_fake_volume(training):
 
 async def test_active_injury_memory_participates_in_validation(training):
     uid, _, ids = training
-    await memory_service.add(uid, kind='injury', content='肩部有旧伤', status='active', source='manual')
-    result = await check_plan(uid, PlanDraft.model_validate(draft(ids[0])))
+    old, _ = await memory_service.add(uid, kind='injury', content='左肩部有旧伤', status='active', source='manual')
+    plan = PlanDraft.model_validate(draft(ids[0]))
+    result = await check_plan(uid, plan)
     assert 'injury_risk' in codes(result, 'warnings')
+    updated = await memory_service.update_content(uid, old.id, '左肩部已经恢复')
+    assert 'injury_risk' in codes(await check_plan(uid, plan), 'warnings')
+    review, = await memory_service.list_for_review(uid, ['candidate'])
+    await memory_service.confirm(uid, updated.id, review_token=review['review_token'])
+    assert 'injury_risk' not in codes(await check_plan(uid, plan), 'warnings')
+
+
+async def test_equipment_memory_changes_current_scene_for_search_and_validation(training, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agent.tools import exercise_tools
+    from app.agent.tools.base import ToolContext
+
+    uid, _, ids = training
+    plan = PlanDraft.model_validate(draft(ids[0]))
+    gym, _ = await memory_service.add(
+        uid, kind="equipment", content="健身房有哑铃", status="active", source="manual",
+    )
+    monkeypatch.setattr(settings.memory, "max_active_in_prompt", 0)
+    candidate, _ = await memory_service.add(
+        uid, kind="equipment", content="家里的哑铃卖了", source="auto_extracted",
+    )
+    review, = await memory_service.list_for_review(uid, ["candidate"])
+    assert [m["content"] for m in review["replaces"]] == ["家里可用哑铃"]
+    assert "equipment" not in codes(await check_plan(uid, plan))
+    await memory_service.confirm(uid, candidate.id, review_token=review["review_token"])
+    assert "equipment" in codes(await check_plan(uid, plan))
+
+    class Retriever:
+        async def search(self, query, filters, top_k):
+            assert "dumbbell" in filters.equipment
+            return SimpleNamespace(total_candidates=1, mode="keyword", warnings=[], hits=[])
+
+    monkeypatch.setattr(exercise_tools, "get_retriever", Retriever)
+    tool = exercise_tools.SearchExercisesTool()
+    params = exercise_tools.SearchExercisesParams(equipment=["dumbbell"])
+    assert (await tool.run(params, ToolContext(uid, "home")))["matched_by_filters"] == 0
+    result = await tool.run(params.model_copy(update={"training_location": "gym"}), ToolContext(uid, "gym"))
+    assert result["matched_by_filters"] == 1
+    assert "equipment" not in codes(await check_plan(uid, plan.model_copy(update={"training_location": "gym"})))
+    assert gym.id in {m.id for m in await memory_service.list(uid, ["active"])}
 
 
 async def test_fake_agent_validation_failure_correction_then_save(training):

@@ -21,6 +21,7 @@ from app.context.history import fit_recent_groups, rows_to_groups
 from app.conversation import repository as repo
 from app.llm.tokens import message_tokens
 from app.memory.service import memory_service, render_memories
+from app.rag.schema import EQUIPMENT
 from app.users.profile import get_profile, render_profile
 from app.utils.time import format_local, local_now
 
@@ -39,9 +40,18 @@ class ContextBuilder:
                     current_turn_id: str | None = None) -> BuiltContext:
         cfg = settings.context
 
-        profile = await get_profile(user_id)
+        profile = await get_profile(user_id, include_temporary=True)
         active, candidates = await memory_service.for_prompt(user_id)
-        memories_text = render_memories(active, candidates, cfg.memory_prompt_tokens)
+        current_location = profile["training_location"] or "unspecified"
+        additional = [
+            m for m in active
+            if m.kind != "dietary_habit"
+            and (
+                m.kind != "equipment" or (m.fact or {}).get("location") != current_location
+                or (m.fact or {}).get("equipment") not in EQUIPMENT
+            )
+        ]
+        memories_text = render_memories(additional, candidates, cfg.memory_prompt_tokens)
 
         session = await repo.get_session(session_id)
         if session is None:

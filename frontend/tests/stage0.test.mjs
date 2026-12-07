@@ -140,6 +140,31 @@ test('memory tabs isolate candidates; editing preserves confirmation and calls c
   assert.deepEqual(calls.slice(1).map(c => c.slice(0, 2)), [['c', 'confirm'], ['c', 'reject']]);
 });
 
+test('memory replacement shows prior facts and submits the reviewed version', async () => {
+  const calls = [];
+  const rows = [
+    { id: 'old', content: '左膝有旧伤', status: 'active', kind: 'injury' },
+    { id: 'new', content: '左膝已恢复', status: 'candidate', kind: 'injury',
+      replaces: [{ id: 'old', content: '左膝有旧伤' }], review_token: 'reviewed-version' },
+    { id: 'unclear', content: '腿好了', status: 'candidate', kind: 'injury', needs_clarification: true },
+    { id: 'archived', content: '以前的目标', status: 'archived', kind: 'goal' },
+  ];
+  function Harness() {
+    const [tab, setTab] = useState('candidate');
+    return h(MemoryPanel, {
+      memories: rows, tab, setTab, working: false, error: '', refreshing: false,
+      refresh: () => {}, add: async () => true, action: async (...args) => { calls.push(args); return true; },
+    });
+  }
+  await render(h(Harness));
+  assert.match(document.querySelector('.memory-replacements').textContent, /确认后将归档.*左膝有旧伤/);
+  assert.equal(button('确认').disabled, true);
+  await click(button('确认替换'));
+  assert.deepEqual(calls, [['new', 'confirm', 'reviewed-version']]);
+  await click([...document.querySelectorAll('[role=tab]')].find(e => e.textContent.includes('已归档')));
+  assert.match(document.querySelector('[role=tabpanel]').textContent, /以前的目标/);
+});
+
 test('done refresh is delayed and cancelled on logout; stale responses cannot repopulate memory', async () => {
   const timers = new Map(); let id = 0, calls = 0, resolveRequest;
   const originalSet = window.setTimeout, originalClear = window.clearTimeout;

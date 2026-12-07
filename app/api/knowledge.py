@@ -30,7 +30,7 @@ async def search(body: SearchRequest, _user: str = Depends(get_current_user_id))
     """检索调试接口：返回融合排序的名次信息，便于评估检索质量。"""
     from app.training.equipment import effective_equipment
     from app.users.profile import get_profile
-    available = effective_equipment(await get_profile(_user))
+    available = effective_equipment(await get_profile(_user, include_temporary=True))
     filters = body.to_filter()
     if available is not None:
         allowed = sorted(available & set(filters.equipment)) if filters.equipment else sorted(available)

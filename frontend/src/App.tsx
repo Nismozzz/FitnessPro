@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ArrowRight, ArrowUp, BookOpen, Brain, Check, BarChart3, ChevronRight, Dumbbell, Flame, History, LogOut, Menu, MessageSquare, Moon, Plus, Search, Settings, ShieldCheck, Sparkles, Square, Sun, Target, Trash2, UserRound, X } from 'lucide-react';
 import { CitedMarkdown, type Citation } from './CitedMarkdown';
 import { TrainingWorkspace } from './TrainingWorkspace';
-import { TrainingLocationFields } from './TrainingLocationFields';
+import { TrainingLocationFields, type EquipmentProfile } from './TrainingLocationFields';
 import { ThinkingBlock } from './ThinkingBlock';
 import { ToolSelector, useSessionTools } from './ToolSelector';
 import { ModelSelector, useModelTier } from './ModelSelector';
 import { updateExecution, type Execution } from './execution';
-import { MemoryPanel, type EditableMemoryKind } from './MemoryPanel';
+import { MemoryPanel, type EditableMemoryKind, type Memory, type MemoryFact, type MemoryTab } from './MemoryPanel';
 import { DashboardPage } from './DashboardPage';
 import { useMemories } from './useMemories';
 import { EquipmentImagePicker, EquipmentPhoto, splitImageMessage } from './EquipmentImages';
@@ -29,7 +29,7 @@ const turnStatusText: Record<string, string> = {
 const retryableStatuses = ['interrupted', 'error', 'timeout', 'max_iterations'];
 const visibleMessages = (history: ChatHistory) => history.messages.filter(m => ['user', 'assistant'].includes(m.role) && m.content && !m.tool_calls);
 type Exercise = { id: string; name: string; name_zh: string; primary_muscles: string[]; equipment: string; level: string; instructions?: string[]; images?: string[] };
-type Profile = { goal?: string; experience_level?: string; training_days_per_week?: number; session_minutes?: number; age?: number; height_cm?: number; weight_kg?: number; training_location?: string; equipment?: string[]; excluded_equipment?: string[]; injuries?: string[]; notes?: string } & Partial<Record<DietaryField, string[] | null>>;
+type Profile = { goal?: string; experience_level?: string; training_days_per_week?: number; session_minutes?: number; age?: number; height_cm?: number; weight_kg?: number; injuries?: string[]; notes?: string; pending_memory_review?: boolean } & EquipmentProfile & Partial<Record<DietaryField, string[] | null>>;
 const dietaryFields = [
   ['dietary_preferences', '饮食偏好', '例如，喜欢清淡口味、不喜欢香菜'],
   ['dietary_habits', '饮食习惯', '例如，工作日午餐常点外卖'],
@@ -70,7 +70,7 @@ export default function App() {
   const [working, setWorking] = useState(false);
   const [profile, setProfile] = useState<Profile>({});
   const [completedTurns, setCompletedTurns] = useState(0);
-  const [memoryTab, setMemoryTab] = useState<'active' | 'candidate'>('active');
+  const [memoryTab, setMemoryTab] = useState<MemoryTab>('active');
   const { memories, setMemories, refreshing, memoryError, refreshMemories } = useMemories(token, completedTurns);
   const candidateCount = memories.filter(m => m.status === 'candidate').length;
   const [query, setQuery] = useState('');
@@ -264,8 +264,6 @@ export default function App() {
     setError('');
     const form = new FormData(e.currentTarget);
     const body: Record<string, unknown> = {
-      equipment: form.getAll('equipment'),
-      excluded_equipment: form.getAll('excluded_equipment'),
       injuries: String(form.get('injuries') ?? '').split(/[,，、\n]/).map(s => s.trim()).filter(Boolean),
     };
     for (const key of ['age', 'height_cm', 'weight_kg', 'training_days_per_week', 'session_minutes']) {
@@ -275,6 +273,16 @@ export default function App() {
     for (const key of ['goal', 'experience_level', 'training_location', 'notes']) {
       const value = form.get(key);
       if (value) body[key] = value;
+    }
+    const location = String(form.get('training_location') || profile.training_location || 'unspecified');
+    const prior = profile.equipment_by_location?.[location] ?? {};
+    for (const key of ['equipment', 'excluded_equipment'] as const) {
+      if (key === 'equipment' && (location === 'gym' || location === 'bodyweight')) continue;
+      const visible = (prior[key] ?? []).filter(item => key !== 'equipment' || item !== 'body only');
+      const current = form.getAll(key).map(String);
+      if (current.length !== visible.length || current.some(item => !visible.includes(item))) {
+        body[key] = current;
+      }
     }
     for (const [key, label] of dietaryFields) {
       const input = form.get(key);
@@ -288,23 +296,36 @@ export default function App() {
       body[key] = items;
     }
     try {
-      setProfile(await request<Profile>('/users/me/profile', { method: 'PUT', body: JSON.stringify(body) }));
-      setModal(null);
+      const saved = await request<Profile>('/users/me/profile', { method: 'PUT', body: JSON.stringify(body) });
+      setProfile(saved);
+      if (saved.pending_memory_review) {
+        await refreshMemories();
+        setMemoryTab('candidate');
+        setModal('memories');
+      } else setModal(null);
     } catch (e) { fail(e); } finally { setWorking(false); }
   }
-  async function memoryAction(id: string, action: string, content?: string): Promise<boolean> {
+  async function memoryAction(id: string, action: string, value?: string, fact?: MemoryFact): Promise<boolean> {
     setWorking(true); setError('');
     try {
-      await request(`/memories/${id}${['delete', 'edit'].includes(action) ? '' : '/' + action}`, {
+      const updated = await request<Memory | undefined>(`/memories/${id}${['delete', 'edit'].includes(action) ? '' : '/' + action}`, {
         method: action === 'delete' ? 'DELETE' : action === 'edit' ? 'PATCH' : 'POST',
-        ...(action === 'edit' ? { body: JSON.stringify({ content }) } : {}),
+        ...(action === 'edit' ? { body: JSON.stringify({ content: value, fact }) } : {}),
+        ...(action === 'confirm' && value ? { body: JSON.stringify({ review_token: value }) } : {}),
       });
+      if (updated?.status === 'candidate') setMemoryTab('candidate');
       await refreshMemories(); return true;
-    } catch (e) { fail(e); return false; } finally { setWorking(false); }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) await refreshMemories();
+      fail(e); return false;
+    } finally { setWorking(false); }
   }
   async function addMemory(content: string, kind: EditableMemoryKind): Promise<boolean> {
     setWorking(true); setError('');
-    try { await request('/memories', { method: 'POST', body: JSON.stringify({ content, kind, scope: 'long_term' }) }); await refreshMemories(); setMemoryTab('active'); return true; }
+    try {
+      const saved = await request<Memory>('/memories', { method: 'POST', body: JSON.stringify({ content, kind, scope: 'long_term' }) });
+      await refreshMemories(); setMemoryTab(saved.status === 'candidate' ? 'candidate' : 'active'); return true;
+    }
     catch (e) { fail(e); return false; } finally { setWorking(false); }
   }
   const closeModal = () => { if (!working) { setModal(null); setError(''); } };

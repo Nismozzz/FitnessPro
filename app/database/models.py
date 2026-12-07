@@ -113,6 +113,7 @@ class Message(Base):
 
 class Memory(Base):
     __tablename__ = "memories"
+    __table_args__ = (Index("ix_memories_conflict_lookup", "user_id", "kind", "scope", "conflict_key"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     user_id: Mapped[str] = mapped_column(
@@ -127,6 +128,10 @@ class Memory(Base):
     source: Mapped[str] = mapped_column(String(32))
     source_session_id: Mapped[str | None] = mapped_column(String(32))
     supersedes_id: Mapped[str | None] = mapped_column(String(32))
+    fact: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    conflict_key: Mapped[str | None] = mapped_column(String(160))
+    replaces_ids: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    edit_of_id: Mapped[str | None] = mapped_column(String(32))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

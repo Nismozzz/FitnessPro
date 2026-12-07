@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,9 @@ class SearchExercisesParams(ExerciseFilter):
         ),
     )
     top_k: int = Field(6, ge=1, le=15, description="返回数量，默认 6")
+    training_location: Literal["gym", "home", "bodyweight", "custom", "travel"] | None = Field(
+        None, description="仅在用户明确指定本次训练场景时填写，如出差用 travel。默认使用画像的常用场景。",
+    )
 
 
 class SearchExercisesTool(BaseTool):
@@ -37,7 +40,9 @@ class SearchExercisesTool(BaseTool):
             raise ToolError(str(exc)) from exc
         from app.users.profile import get_profile
         from app.training.equipment import effective_equipment
-        available = effective_equipment(await get_profile(ctx.user_id))
+        available = effective_equipment(
+            await get_profile(ctx.user_id, include_temporary=True, location=params.training_location)
+        )
         filters = params.to_filter()
         if available is not None:
             allowed = sorted(available & set(filters.equipment)) if filters.equipment else sorted(available)

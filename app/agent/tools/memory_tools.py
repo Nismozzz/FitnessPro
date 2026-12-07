@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agent.tools.base import BaseTool, ToolContext, ToolError
+from app.memory.facts import FACT_INSTRUCTIONS, FactInput
 from app.memory.service import (
     ACTIVE,
     KIND_LABELS,
@@ -25,6 +26,7 @@ class SaveMemoryParams(BaseModel):
         "long_term", description="long_term 长期有效；temporary 短期有效（默认 7 天后失效），如“这周出差”"
     )
     supersedes_id: str | None = Field(None, description="如果这条记忆替代了某条旧记忆，填写旧记忆的 id")
+    fact: FactInput | None = Field(None, description=FACT_INSTRUCTIONS)
 
 
 class SaveMemoryTool(BaseTool):
@@ -44,6 +46,7 @@ class SaveMemoryTool(BaseTool):
                 source="user_explicit",
                 source_session_id=ctx.session_id,
                 supersedes_id=params.supersedes_id,
+                fact=params.fact,
             )
         except MemoryOpError as exc:
             raise ToolError(str(exc)) from exc
@@ -56,7 +59,7 @@ class MemoryIdParams(BaseModel):
 
 class ConfirmMemoryTool(BaseTool):
     name = "confirm_memory"
-    description = "用户明确确认某条“待确认的记忆”属实时，将其转为长期记忆。"
+    description = "用户明确确认某条待确认记忆时启用它。涉及替换已确认的结构化记忆时，请用户在「我的记忆」核对后确认。"
     Params = MemoryIdParams
     side_effect = True
 

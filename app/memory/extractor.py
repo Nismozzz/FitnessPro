@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.llm.provider import get_llm
 from app.observability.context import traced_module
 from app.llm.tokens import truncate_to_tokens
+from app.memory.facts import FACT_INSTRUCTIONS, FactInput, one_off_meal
 from app.memory.service import CANDIDATE, MemoryKind, MemoryScope, memory_service
 from app.users.profile import DIETARY_FIELDS, get_profile
 
@@ -35,11 +36,14 @@ kind 可选值：
 - dietary_restriction：用户明确表示必须遵守的忌口、过敏或饮食方式（如“用户对花生过敏”）
 - other：其他与训练或饮食规划相关的重要信息
 不要把一次用餐、“今天想吃什么”、一次推荐请求或助手拟定的菜单当成偏好或习惯。不要从不喜欢推断过敏。
+器械保留用户明确说明的地点和可用状态，偏好保留动作及场景，饮食习惯保留工作日/周末等场景和餐次。
+变更时把用户明确陈述的当前事实单独写出，保留地点、场景和状态。
 scope：长期有效用 long_term；明确只在短期内有效的安排或条件（如“这周出差，只能在外面吃”）用 temporary。
-如果新信息更新或否定了某条已有记忆，op 用 "supersede" 并填写 supersedes_id。短期变化与长期信息并存时用 "add"。
-已有记忆或饮食画像已包含的信息不要重复提取。饮食画像没有记忆 ID，不能作为 supersedes 的目标。
+伤病、目标、训练偏好、器械、饮食习惯的替换由程序处理，即使已有记忆中没出现旧状态，也要提取用户明确陈述的变化。
+其他类别如果更新或否定了某条已有记忆，op 用 "supersede" 并填写 supersedes_id。短期变化与长期信息并存时用 "add"。
+已有记忆或画像已包含的相同状态不要重复提取；状态有变化时仍需提取。
 没有值得记住的信息时返回空数组。只输出 JSON：
-{"operations": [{"op": "add", "kind": "injury", "content": "用户左膝有旧伤，深蹲时膝盖会痛", "scope": "long_term", "supersedes_id": null, "confidence": 0.9}]}"""
+{"operations": [{"op": "add", "kind": "injury", "content": "用户左膝有旧伤，深蹲时膝盖会痛", "scope": "long_term", "fact": {"part": "膝盖", "side": "left", "state": "injured"}, "supersedes_id": null, "confidence": 0.9}]}""" + "\n" + FACT_INSTRUCTIONS
 
 
 class ExtractedOp(BaseModel):
@@ -48,6 +52,7 @@ class ExtractedOp(BaseModel):
     content: str = Field(min_length=2, max_length=200)
     scope: MemoryScope = "long_term"
     supersedes_id: str | None = None
+    fact: FactInput | None = None
     confidence: float = Field(0.5, ge=0, le=1)
 
 
@@ -89,6 +94,8 @@ async def extract_memories(
             continue
         if op.confidence < 0.6:
             continue
+        if op.kind == "dietary_habit" and (one_off_meal(user_message) or one_off_meal(op.content)):
+            continue
         supersedes = op.supersedes_id if op.op == "supersede" and op.supersedes_id in existing_ids else None
         _, is_new = await memory_service.add(
             user_id,
@@ -99,6 +106,7 @@ async def extract_memories(
             source="auto_extracted",
             source_session_id=session_id,
             supersedes_id=supersedes,
+            fact=op.fact,
         )
         created += int(is_new)
     if created:

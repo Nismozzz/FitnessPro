@@ -99,6 +99,33 @@ python -m scripts.eval_agent --retrieval-mode bm25 --limit 3 --output eval/resul
 
 这些是可解释的规则评分，不包含 LLM judge；正则不能可靠区分“推荐做深蹲”和“避免深蹲”，用例只使用相对明确的规则并保留原文供复核。未保存计划的自由文本动作推荐没有语义级逐项来源认证。需要对外指标时应进一步人工复核，扩充多轮任务与语义评分，再固定数据集版本。
 
+## 上下文压缩 Token 评测
+
+```bash
+# 离线回放内置的 30 轮训练对话
+python -m scripts.eval_context_compression --output eval/results/context-compression/report.json
+
+# 跳过回答后的后台压缩，评测回答前同步压缩的路径
+python -m scripts.eval_context_compression --sync-only --output eval/results/context-compression/sync.json
+
+# 用指定对话和配置中的 fast 模型实际生成摘要，会把待摘要的历史发给模型服务商
+python -m scripts.eval_context_compression --input replay.jsonl --live-summary --output eval/results/context-compression/live.json
+```
+
+自定义输入采用 JSONL，每行是一个完整对话轮次的消息数组，以 `user` 开头、以文本 `assistant` 回复结束。中间可保留原格式的 `assistant.tool_calls` 和对应的 `tool` 消息。
+
+```jsonl
+[{"role":"user","content":"我每周能练三次，家里有哑铃。"},{"role":"assistant","content":"先记录每次可用时长和哑铃的重量档位。"}]
+```
+
+脚本在临时 SQLite 中逐轮回放，在每轮首次 Agent 模型请求的位置测量输入。三组使用相同的系统提示词、当前问题和历史工具结果截断规则，区别是历史的保留方式。
+
+- `full_history` 保留所有历史轮次，作为不做历史预算裁剪的基线。
+- `window_only` 沿用原文预算，从最近一轮向前选择完整轮次，并在省略旧轮次时加入提示。
+- `compressed` 使用实际的滚动摘要与预算裁剪逻辑。默认模拟后台压缩在下一轮到达前完成。
+
+报告提供逐轮和汇总的减少量及下降百分比。下降幅度按 `(基线 token − 压缩后 token) / 基线 token × 100%` 计算，汇总使用各轮 token 总量。`net_vs_*` 把评测期间的摘要输入和输出开销加到压缩后总量。默认离线模式使用长度等于 `summary_max_tokens` 的占位摘要，便于复现。`--live-summary` 使用真实摘要文本，两种模式都采用项目的 token 估算器。报告范围为历史压缩对输入大小的影响，答案质量、整轮 Agent 模型用量和实际计费需另行评测。
+
 ## 开发验证
 
 ```bash
